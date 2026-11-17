@@ -5,9 +5,6 @@
 folo_hls4ml_Q_Gen/
 folo_hls4ml_Q_Real/
 
-# Models
-Models
-
 __pycache__/
 
 eval/*
