@@ -302,14 +302,64 @@ def make_datasets(tf, cfg, train_img, train_label, val_img, val_label):
     return train_dataset, val_dataset
 
 
+def add_pruning(tf, model, target: float, begin_epoch: int, end_epoch: int, steps_per_epoch: int):
+    """Wrap every conv / dense layer of ``model`` for magnitude pruning
+    (tensorflow_model_optimization): the sparsity of each kernel ramps from 0 at begin_epoch to
+    ``target`` at end_epoch, one mask update per epoch. The wrappers hold the layers of ``model``
+    themselves, so ``model`` ends up with the pruned weights.
+
+    Returns (model to fit, callbacks to fit it with).
+    """
+    import tensorflow_model_optimization as tfmot
+
+    schedule = tfmot.sparsity.keras.PolynomialDecay(
+        initial_sparsity=0.0,
+        final_sparsity=target,
+        begin_step=begin_epoch * steps_per_epoch,
+        end_step=end_epoch * steps_per_epoch,
+        frequency=steps_per_epoch,
+    )
+
+    def wrap(layer):
+        if isinstance(layer, (tf.keras.layers.Conv2D, tf.keras.layers.Dense)):
+            return tfmot.sparsity.keras.prune_low_magnitude(layer, pruning_schedule=schedule)
+        return layer
+
+    pruned = tf.keras.models.clone_model(model, clone_function=wrap)
+    return pruned, [tfmot.sparsity.keras.UpdatePruningStep()]
+
+
+def finish_pruning(pruned):
+    """Apply the final masks to the kept weights and print the resulting sparsity."""
+    total = nonzero = 0
+    for layer in pruned.layers:
+        if not hasattr(layer, "pruning_obj"):
+            continue
+        layer.pruning_obj.weight_mask_op()
+        kernel = layer.layer.kernel.numpy()
+        total += kernel.size
+        nonzero += int(np.count_nonzero(kernel))
+        print(f"[Pruning] {layer.layer.name}: {np.count_nonzero(kernel)} / {kernel.size} weights non-zero")
+    print(f"[Pruning] total: {nonzero} / {total} conv and dense weights non-zero "
+          f"(sparsity {1 - nonzero / total:.1%})")
+
+
 def train(tf, cfg, model, loss_fn, train_dataset, val_dataset):
     t = cfg["training"]
+    p = cfg.get("pruning") or {}
+    target = p.get("target_sparsity")  # None: no pruning schedule at all
+
+    fit_model, callbacks = model, []
+    if target:
+        fit_model, callbacks = add_pruning(
+            tf, model, target, p["begin_epoch"], p["end_epoch"], int(train_dataset.cardinality())
+        )
 
     optimizer = tf.keras.optimizers.Adam(
         learning_rate=t["learning_rate"],
         global_clipnorm=t["global_clipnorm"],
     )
-    model.compile(optimizer=optimizer, loss=loss_fn)
+    fit_model.compile(optimizer=optimizer, loss=loss_fn)
 
     early_stop = tf.keras.callbacks.EarlyStopping(
         monitor="val_loss",
@@ -326,13 +376,23 @@ def train(tf, cfg, model, loss_fn, train_dataset, val_dataset):
         verbose=1,
     )
 
-    history = model.fit(
-        train_dataset,
-        validation_data=val_dataset,
-        epochs=t["epochs"],
-        callbacks=[early_stop, reduce_lr],
-        verbose=1,
-    )
+    def fit(**kwargs):
+        return fit_model.fit(train_dataset, validation_data=val_dataset, verbose=1, **kwargs)
+
+    if target is None:
+        return fit(epochs=t["epochs"], callbacks=[early_stop, reduce_lr])
+
+    # Pruning schedule: the sparsity ramps up until end_epoch, and early stopping and LR reduction
+    # only start there, so the weights that are kept are those of a fully pruned model.
+    # target_sparsity 0 follows the same schedule without pruning (the control of a sparsity scan).
+    end = min(p["end_epoch"], t["epochs"])
+    history = fit(epochs=end, callbacks=callbacks)
+    late = fit(initial_epoch=end, epochs=t["epochs"], callbacks=callbacks + [early_stop, reduce_lr])
+    history.history["lr"] = [t["learning_rate"]] * end
+    for key, values in late.history.items():
+        history.history[key].extend(values)
+    if target:
+        finish_pruning(fit_model)
     return history
 
 

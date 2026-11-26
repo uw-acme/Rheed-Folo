@@ -119,6 +119,15 @@ training:
     min_lr: 1.0e-5
 
 # ----------------------------------------------------------------------------
+# Magnitude pruning (tensorflow_model_optimization)
+# ----------------------------------------------------------------------------
+pruning:
+  target_sparsity: null  # fraction of every conv / dense kernel set to zero (e.g. 0.75);
+                         # null = no pruning, 0 = same schedule without pruning (scan control)
+  begin_epoch: 5         # the sparsity ramps from 0 at begin_epoch to target_sparsity at end_epoch;
+  end_epoch: 25          # early stopping and LR reduction only start at end_epoch
+
+# ----------------------------------------------------------------------------
 # Outputs
 # ----------------------------------------------------------------------------
 output:

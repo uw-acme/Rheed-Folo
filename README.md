@@ -69,6 +69,22 @@ and worst one at each radius). The run is resumable: rerun the same command afte
 After a change to the eval code, `--eval-only` re-evaluates all the models without
 retraining. See the docstring for all options.
 
+## Pruning
+
+Every training script takes an optional `pruning` section in its config (magnitude pruning
+with `tensorflow_model_optimization`, as in the hls4ml tutorials):
+
+```yaml
+pruning:
+  target_sparsity: 0.75  # fraction of every conv / dense kernel set to zero; null = off
+  begin_epoch: 5         # the sparsity ramps from 0 at begin_epoch ...
+  end_epoch: 25          # ... to target_sparsity at end_epoch
+```
+
+Early stopping and LR reduction only start at `end_epoch`, so the saved weights are those of
+a fully pruned model; the training log ends with the non-zero weight count per layer.
+`target_sparsity: 0` runs the same schedule without pruning (the control of a sparsity scan).
+
 ## hls4ml conversion
 
 `hls_convert.py` turns a saved model directory into a Vitis HLS project, following the
