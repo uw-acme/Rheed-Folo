@@ -1,92 +1,44 @@
 # Rheed-Folo
 
-Training and evaluation of FOLO, the spot-locating CNN of the FastRHEED pipeline.
+FOLO, the spot-locating CNN of FastRHEED: a 320×320 frame in, a 40×40 grid of spot scores out
+(one cell = 8 px).
 
-## Training on synthetic data
+## Train
 
-`train_synthetic.py` is the script version of `Generated_Flow.ipynb` (minus the
-hls4ml conversion). All constants live in a YAML config:
-
-```bash
-python train_synthetic.py configs/synthetic.yaml
-```
-
-The run writes `Models/<output.model_name>/` containing the saved model, a copy
-of the config, `history.json`, `test_metrics.json` and a few
-image / label / prediction plots under `plots/`.
-
-To evaluate a saved model without retraining, set `training.train: false` and
-`training.load_from: Models/<name>` in the config.
-
-## Training on real data
-
-`train_real.py` is the script version of `Real_Flow.ipynb` (minus the hls4ml
-conversion), configured by `configs/real.yaml`:
+Run from this directory with `../.venv/bin/python` (or any env with TF 2.14 + QKeras):
 
 ```bash
-python train_real.py configs/real.yaml
+python train_hybrid.py    configs/hybrid.yaml      # real + synthetic frames (the default model)
+python train_real.py      configs/real.yaml        # real frames only
+python train_synthetic.py configs/synthetic.yaml   # synthetic frames only
 ```
 
-`data.path` points at the h5 file in `FastRHEED/data/` and is relative to the
-directory the script is run from. Outputs go to `Models/<output.model_name>/`
-as above.
+Each run writes `Models/<output.model_name>/`: the saved model, a copy of the config,
+`history.json`, `test_metrics.json` and example plots. To evaluate a saved model without
+retraining, set `training.train: false` and `training.load_from: Models/<name>`.
 
-## Training on real and synthetic data
+## Benchmark over seeds
 
-`train_hybrid.py` trains the `train_real.py` model on a mix of real and synthetic
-frames, configured by `configs/hybrid.yaml`:
-
-```bash
-python train_hybrid.py configs/hybrid.yaml
-```
-
-`hybrid.synthetic_fraction` (default 0.5) is the synthetic share of the training
-and validation sets. Real frames are split and labelled as in `train_real.py`,
-synthetic ones are generated as in `train_synthetic.py` (`gaussians` section).
-The model is tested on `dataset.test_size` real and `dataset.test_size`
-synthetic frames separately; `test_metrics.json` holds both losses and
-`plots/real/` and `plots/synthetic/` the example plots.
-
-To benchmark it over seeds: `python run_trials.py --out <dir> --train train_hybrid.py --config configs/hybrid.yaml`.
-
-## Multi-seed benchmark
-
-`run_trials.py` trains FOLO with N seeds (default 30) and benchmarks every model through
-Rheed-Eval's `inference.py` pipeline on the synthetic frames of `synthetic_ood.h5` and on
-five real frames. On an interactive Slurm allocation the seeds run in parallel (3 workers
-per GPU by default):
+Training results vary a lot from seed to seed, so compare changes with `run_trials.py`. It
+trains 30 seeds, runs each model through `Rheed-Eval/inference.py`, and reports how many
+synthetic spots each model finds within 4/8/12/16/20 px. On an interactive allocation the seeds
+run in parallel:
 
 ```bash
 salloc -C gpu -q interactive -t 240 --nodes 4 --ntasks-per-node=1 --gpus-per-node=4 -A <account> --no-shell
-python run_trials.py --out $SCRATCH/trials/<name> --jobid <id> [--config configs/real.yaml] [--train train_real.py]
+python run_trials.py --out $SCRATCH/trials/<name> --jobid <id> \
+    --train train_hybrid.py --config configs/hybrid.yaml --workers-per-gpu 2
 ```
 
-`--out` gets the synthetic hit rates at 4/8/12/16/20 px (`hit_rates.md`, also printed, and
-`hit_rates.csv`), the TopCrop boxes of all models overlaid on each frame
-(`topcrop_overlay_synth.pdf`, `topcrop_overlay_real.pdf`) and every trained model
-(`models/seed_<k>/`, with `models/r<r>px_<best|median|worst>` links to the best, median
-and worst one at each radius). The run is resumable: rerun the same command after a crash.
-After a change to the eval code, `--eval-only` re-evaluates all the models without
-retraining. See the docstring for all options.
+`--out` gets `hit_rates.md` / `hit_rates.csv`, TopCrop overlay PDFs and every trained model.
+Rerun the same command to resume after a crash; `--eval-only` re-scores the models after a change
+to the eval code.
 
-## hls4ml conversion
-
-`hls_convert.py` turns a saved model directory into a Vitis HLS project, following the
-"HLS" cells of the notebooks (Vitis backend, `io_stream`, Latency strategy, 2 ns clock,
-part `xcku035-fbva676-2-e`, project name `folo`):
+## FPGA export
 
 ```bash
-python hls_convert.py Models/hybrid_flow_model            # project in folo_hls4ml_hybrid_flow_model/
-python hls_convert.py Models/hybrid_flow_model --build    # also run Vitis HLS synthesis
+python hls_convert.py Models/hybrid_flow_model [--build]
 ```
 
-Without the Xilinx tools it still loads the model, writes the project, compiles the C++
-emulation and prints the QKeras-vs-HLS difference on a few synthetic frames
-(`compare.json`, `compare.npz`); testbench vectors go to `tb_data/`. `--inputs x.npy`
-uses your own frames, `--no-compile` only writes the project, `--reuse-factor` and
-`--fifo-opt` expose the notebook's commented-out options (the FIFO-depth optimization
-runs a Vitis cosim during conversion, so it needs the tools). The Xilinx install root
-defaults to the notebooks' path; pass `--xilinx <root>` or export `XILINX_HLS`,
-`XILINX_VITIS` and `XILINX_VIVADO` yourself. The exact hls4ml config used is saved as
-`hls_config.yaml` in the project. Note that hls4ml's default input precision is
-`ap_fixed<16,6>`: the core expects frames scaled to [0, 1) like the training data.
+This writes a Vitis HLS project. `--build` also runs synthesis, which needs the Xilinx tools; the
+conversion also needs `hls4ml`, which is not in the shared `.venv`.
