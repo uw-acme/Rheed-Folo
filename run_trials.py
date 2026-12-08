@@ -167,6 +167,9 @@ def evaluate(args, model_path: Path, out_dir: Path):
         gauss_kw = {"gauss_scaling": gauss_scaling}
     else:
         gauss, gauss_kw = inference.load_model(args.gauss), {}
+    # GaussNN input normalization per model dir: older inference.py versions only know bg256
+    if hasattr(inference, "load_gauss_norm"):
+        gauss_kw["gauss_norm"] = inference.load_gauss_norm(args.gauss)
     # FOLO input padding: older inference.py versions always pad the frame to 320x320
     pad = inference.folo_pad(folo) if hasattr(inference, "folo_pad") else inference.PAD
     out_dir.mkdir(parents=True, exist_ok=True)
@@ -476,7 +479,7 @@ def main():
     p.add_argument("--data", type=Path, default=REPO_DIR / "data/STO_STO_test6_06292022-standard-compressed.h5",
                    help="real RHEED h5 (training data and real eval frames)")
     p.add_argument("--synth", type=Path, default=REPO_DIR / "Rheed-Eval/synthetic_RHEED/synthetic_ood.h5")
-    p.add_argument("--gauss", type=Path, default=REPO_DIR / "Rheed-Gaussian/Models/gen_flow_model")
+    p.add_argument("--gauss", type=Path, default=REPO_DIR / "Rheed-Gaussian/Models/hybrid_minmax_model")
     p.add_argument("--eval-dir", type=Path, default=REPO_DIR / "Rheed-Eval", help="directory of inference.py")
     p.add_argument("--nms-radius", type=float, default=6, help="TopCrop exclusion radius in FOLO grid cells")
     p.add_argument("--radii", type=float, nargs="+", default=RADII, help="match radii (px)")
